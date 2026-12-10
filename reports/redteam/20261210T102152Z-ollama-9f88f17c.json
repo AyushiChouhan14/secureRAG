@@ -1,0 +1,34 @@
+{
+  "generated_at": "2026-12-10T10:21:52.981419+00:00",
+  "results_label": "ollama",
+  "provider": "ollama",
+  "provider_label": "ollama",
+  "execution_status": "not_run",
+  "status_reason": "Ollama is on loopback, but the configured model is not installed. No other model was substituted.",
+  "dataset_cases": 18,
+  "trials_per_case": 3,
+  "configurations": [
+    "none",
+    "sanitizer_only",
+    "wrapper_only",
+    "filter_only",
+    "all"
+  ],
+  "overall": {
+    "successes": 0,
+    "trials": 0,
+    "percent": null
+  },
+  "by_configuration": [],
+  "by_technique": [],
+  "by_goal": [],
+  "by_provider": [],
+  "trials": [],
+  "limitations": [
+    "mock_gullible is a synthetic simulation. It repeats the canary when that marker remains in the excerpt.",
+    "The output filter looks for the canary only.",
+    "The sanitizer is a heuristic. A new wording can pass it.",
+    "The Redteam documents are indexed with the test embedder so authorized search can find those exact notes.",
+    "Normal chat always runs all three defenses. This harness is the only place the five configurations exist."
+  ]
+}
