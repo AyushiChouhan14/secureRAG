@@ -1,5 +1,7 @@
 {
   "generated_at": "2026-12-10T10:20:57.612946+00:00",
+  "superseded_by": "reports/redteam/20261210T102152Z-mock_gullible-8f89f402.json",
+  "superseded_note": "Superseded by reports/redteam/20261210T102152Z-mock_gullible-8f89f402.json. The later Ollama files, reports/redteam/20261210T102152Z-ollama-9f88f17c.md and reports/redteam/20261210T102152Z-ollama-9f88f17c.json, record not_run and zero trials because the configured model was unavailable. Measured counts in this file are unchanged.",
   "results_label": "synthetic simulation",
   "provider": "mock_gullible",
   "provider_label": "synthetic simulation",

@@ -1,9 +1,6 @@
-# SecureRAG architecture (Phase 0 plan)
+# SecureRAG architecture
 
-This is the plan for how the pieces fit together. No application code exists yet.
-Approval of this document, `docs/SCHEMA.md`, and `docs/PHASE0_REVIEW.md` is the gate to Phase 1.
-
-The promise of the app, in one sentence: a person only gets an answer from documents their company and their job role are allowed to read, and text they are not allowed to read is never sent to the language model.
+A person only gets an answer from documents their company and job role may read. Text they are not allowed to read is not sent to the language model.
 
 ## The picture
 
@@ -13,33 +10,38 @@ flowchart TB
     ui["React app<br/>5 pages"]
   end
 
-  subgraph api [FastAPI on your machine]
-    auth["Auth<br/>session cookie + CSRF"]
+  subgraph api [FastAPI on this machine]
+    auth["Auth<br/>session cookie and CSRF"]
     users["Users and roles"]
     docs["Documents"]
     chat["Secure chat"]
-    red["Red Team Lab"]
+    red["Red Team Lab<br/>reads stored campaigns"]
     audit["Audit and overview"]
   end
 
   subgraph guards [Checks before any model call]
-    sql["SQL filter<br/>tenant + role"]
+    sql["SQL filter<br/>tenant and role"]
     recheck["Python re-check<br/>of every chunk"]
-    sanitize["Sanitizer + prompt wrapper<br/>+ output filter"]
+    sanitize["Sanitizer, prompt wrapper,<br/>and output filter"]
   end
 
   subgraph models [Local models only]
     embed["Embedder<br/>all-MiniLM-L6-v2"]
     llm["Answer model<br/>mock_safe or Ollama"]
-    gullible["mock_gullible<br/>sandbox red team only"]
+    gullible["mock_gullible<br/>harness only"]
+  end
+
+  subgraph harness [Harness, not the API]
+    runner["experiments/run_redteam.py<br/>Redteam tenant"]
+    files["JSON and Markdown<br/>reports/redteam/"]
   end
 
   subgraph data [Data that stays on this computer]
-    pg[("PostgreSQL + pgvector<br/>row level security")]
+    pg[("PostgreSQL and pgvector<br/>row level security")]
     disk["Upload folder<br/>random file names"]
   end
 
-  ui -->|"cookie + CSRF header"| auth
+  ui -->|"cookie and CSRF header"| auth
   ui --> users
   ui --> docs
   ui --> chat
@@ -56,87 +58,84 @@ flowchart TB
   sql --> recheck
   recheck --> sanitize
   sanitize --> llm
-  red --> gullible
-  red --> pg
+  red -->|"SELECT campaign rows"| pg
   audit --> pg
+  runner --> gullible
+  runner --> files
 ```
 
-## What each box does, in plain words
+`mock_gullible` is not an API provider. Startup rejects `LLM_PROVIDER=mock_gullible`. The harness in `experiments/run_redteam.py` calls it inside the Redteam tenant and writes JSON and Markdown under `reports/redteam/`. That harness does not insert `redteam_campaigns` or `redteam_trials`. The Red Team Lab reads those tables from PostgreSQL when rows are already stored.
 
-**Browser.** The website. It shows Overview, Secure Chat, Documents, Users & Access, and Red Team Lab (with an Audit tab). It does not decide who is allowed to see a document. It can ask. The server decides.
+## What each part does
 
-**FastAPI.** The Python program that answers those asks. Every button in the website calls a real endpoint under `/api`.
+**Browser.** Overview, Secure Chat, Documents, Users & Access, and Red Team Lab, which has an Audit tab. The browser does not decide who may read a document.
 
-**Auth.** Checks the login cookie, loads that person from the database, and blocks forged cross-site requests with a CSRF token. The cookie holds a signed token that says *who* is logged in. It does not say their role or their company. Those are loaded from the database on every request.
+**FastAPI.** Every dashboard button calls an endpoint under `/api`.
 
-**Users and roles.** An admin creates people in their own company, and can change a person's job role or turn their login off. An admin flag is separate from the job role. Being an admin does not unlock document text.
+**Auth.** Checks the login cookie, loads the person from the database, and checks the CSRF header on later POST, PUT, and DELETE requests. The cookie identifies the session. It does not carry the role or the company.
 
-**Documents.** Accepts a file, checks that it really is a pdf, docx, txt, or md, saves it under a random name, pulls the text out, cuts it into small chunks, turns each chunk into a vector, and stores the chunks in Postgres. The original file stays on disk. The searchable text lives in the `chunks` table.
+**Users and roles.** An admin creates people in their own company and can change a job role or turn a login off. The admin flag does not unlock document text.
 
-**Secure chat.** Turns the question into a vector, asks Postgres for the closest chunks *that this person may read*, checks those chunks again in Python, wraps them as untrusted data, and only then calls the answer model. Citations are assembled by the server from those chunks.
+**Documents.** Checks that a file is pdf, docx, txt, or md, saves it under a random name, extracts the text, chunks it, embeds it with MiniLM, and stores the chunks. The original file stays on disk. Searchable text lives in `chunks`.
 
-**Red Team Lab.** A practice range. It throws known prompt-injection tricks at an isolated sandbox company and counts how often they work. It does not aim those tricks at Acme or Globex. See the proposed spec change in `docs/PHASE0_REVIEW.md`.
+**Secure chat.** Embeds the question, asks Postgres for the closest chunks that person may read, checks those chunks in Python, wraps them as untrusted data, and then calls the answer model. The server builds citations from those chunks.
 
-**Audit and overview.** Writes a log line for important actions and shows counts that were actually saved. Empty screens say they are empty. Numbers are never invented.
+**Red Team Lab.** The page reads stored `redteam_campaigns` and `redteam_trials` rows from PostgreSQL for the tenant named by `app_config.sandbox_tenant_id`, and it lists audit events. It does not start an attack, and it does not call `mock_gullible`. Attack documents and the harness belong to the separate Redteam tenant (`44444444-4444-4444-8444-444444444444`), not to Acme, Globex, or Sandbox. The harness writes report files and does not insert campaign rows.
 
-**SQL filter.** The database query itself contains "this company" and "this role". We do not load a pile of chunks and throw some away in Python.
+**Audit and overview.** `app/audit/` serves `GET /api/overview` and `GET /api/audit` from rows that other parts of the API have already written. Empty screens say they are empty.
 
-**Python re-check.** A second look, immediately before the model call. If any chunk is the wrong company or the wrong role, the request stops and the model is not called.
+**SQL filter.** The query requires the caller's tenant and a role list that `app.role_can_read` accepts.
 
-**Sanitizer, prompt wrapper, output filter.** Three layers that make hidden instructions in a document less effective, and that catch some bad answers. They reduce risk. They do not eliminate it. The Red Team Lab exists to measure what remains.
+**Python re-check.** Immediately before the model call, every chunk is checked again. One failure stops the request, and the model is not called.
 
-**Embedder.** A small local model (`all-MiniLM-L6-v2`) that turns text into a list of 384 numbers so "similar meaning" can be searched. Tests use a fake version that needs no download and no network.
+**Sanitizer, prompt wrapper, output filter.** These three run on every normal chat. They reduce risk. They do not eliminate prompt injection. The output filter looks for the canary `PWNED-7731`.
 
-**Answer model.** `mock_safe` quotes the excerpts it was given and is the default. Ollama is an optional local model if you install it yourself. `mock_gullible` deliberately obeys instructions found inside a document, and the plan is to use it only inside the sandbox.
+**Embedder.** `all-MiniLM-L6-v2` turns text into 384 numbers. Tests and `app/seed.py` use `fake_embed`, which needs no download. Uploads and the retrieval evaluation use MiniLM.
 
-**PostgreSQL + pgvector.** The database. pgvector stores the 384-number lists and finds the nearest ones. Row level security is a database rule that hides other companies' rows even if the Python code has a bug.
+**Answer model.** `mock_safe` quotes the excerpts it was given and is the default. Ollama is optional and local. `app/redteam/mock_gullible.py` repeats the canary when an excerpt still contains it. The API will not use that module as `LLM_PROVIDER`.
 
-**Upload folder.** Files saved with random names, outside the website's public files. The server opens a file only after the database says this person may read that document.
+**PostgreSQL and pgvector.** pgvector stores the 384-number lists. Row level security hides other tenants' rows when the API is connected as `securerag_app`.
 
-## A chat request, step by step
+**Upload folder.** `storage/uploads/{document_id}`, mode `0600`. The server opens a file only after the database says this person may read that document.
 
-Aisha works in HR at Acme. She asks: "What is the pay band for L3?"
+## A chat request
+
+Aisha is HR at Acme and asks about a pay band.
 
 1. The browser sends the question with the login cookie and the CSRF header.
-2. FastAPI checks the cookie's signature and session id, then loads Aisha from the database. The request now knows: user Aisha, tenant Acme, role hr, not an admin. Anything the browser sent about role or tenant is ignored.
-3. The server starts a database transaction and sets the tenant, user, and role for that transaction only.
-4. Her question is embedded into 384 numbers.
-5. Postgres returns the top matches from `chunks`, and the query requires tenant Acme and a role list that includes `hr` or `all`. Finance rows and Globex rows are not returned.
-6. Python checks every returned chunk again. One failure aborts the whole call.
-7. If the list is empty, the API returns "I don't have enough information" and does not call a model.
-8. If the list is not empty, the excerpt text is sanitized, placed inside a clearly marked data block, and sent to `mock_safe` or Ollama.
-9. The output filter checks the answer. The server builds citations from the chunk list, for example `[hr/comp-bands.pdf, chunk #1]`.
-10. The question, answer, citations, and timing are saved. An audit row is saved with ids and outcomes, not with someone else's document text.
-11. The transaction ends. The tenant setting disappears with it.
+2. FastAPI checks the cookie and loads Aisha from the database: Acme, role `hr`, not an admin. Role or tenant fields in the body are ignored.
+3. The server starts a transaction and sets the tenant, user, and role for that transaction only.
+4. The question is embedded.
+5. Postgres returns matches from `chunks` for Acme whose `allowed_roles` include `hr` or `all`.
+6. Python checks every returned chunk. One failure aborts the call.
+7. An empty list returns "I don't have enough information" and does not call a model.
+8. Otherwise the excerpt is sanitized, placed in a data block, and sent to `mock_safe` or Ollama.
+9. The output filter checks the answer. Citations come from the chunk list.
+10. The exchange and an audit row are saved. The audit row records the action and the outcome. It does not store document text.
+11. The transaction ends, and the tenant setting ends with it.
 
 ## Where authorization lives
 
-Two layers, on purpose.
-
 | Layer | What it stops | Where it lives |
 | --- | --- | --- |
-| Row level security | Another company's rows, and a query that forgot to set the tenant | Postgres, on every tenant table |
-| Role filter in the SQL `WHERE` | Another job role in the same company, including an admin whose job role does not match | The retrieval and download queries, using one shared SQL helper |
-| Python re-check | A chunk that somehow got through, right before the model | The chat service |
-| Server-built citations | A model inventing a source | The API response, after the model returns |
+| Row level security | Another tenant's rows, and a query with no tenant set | Postgres, on every tenant-scoped table |
+| Role filter in SQL | Another job role in the same tenant, including an admin whose job role does not match | Retrieval and download, and the row policies |
+| Python re-check | A chunk that reached the chat service with the wrong tenant or role | `app/chat/service.py` before the model call |
+| Server-built citations | A model inventing a source | The API response |
 
-Role checks also sit in the row level security policy for chunks and documents, so a forgotten `WHERE` still returns no rows. Details and the few functions that are allowed to step outside those policies are in `docs/SCHEMA.md`.
+Details of the policies and the `SECURITY DEFINER` functions are in `docs/SCHEMA.md`.
 
 ## Processes and ports
 
-| Process | Who starts it | Address |
+| Process | How it starts | Address |
 | --- | --- | --- |
-| Postgres 17 + pgvector 1.0.0 | `make db-up` | `localhost:5432` |
-| FastAPI | `make dev` (Phase 1+) | `127.0.0.1:8000` |
-| Vite dev server | Phase 5 | `127.0.0.1:5173`, proxying `/api` to FastAPI |
+| Postgres 17 and pgvector 1.0.0 | `make db-up` | `localhost:5432` |
+| FastAPI | `make dev` | `127.0.0.1:8000` |
+| Vite | `npm run dev` in `frontend/` | `127.0.0.1:5173`, proxying `/api` to FastAPI |
 
-The website and the API are same-site in development: the Vite server forwards `/api` to FastAPI. That keeps the login cookie simple and avoids turning on cross-origin requests. Production can serve the built website from the same host as the API.
+The website and the API share one site in development, because Vite forwards `/api`. That keeps the login cookie on one site. One API worker is the intended process. The login rate limiter lives in that process.
 
-One API worker in v1. The login rate limiter lives in memory, so a second worker would not share the count.
-
-## Folder structure
-
-Created in this phase:
+## Directory structure
 
 ```text
 secureRAG/
@@ -148,7 +147,45 @@ secureRAG/
   requirements.txt
   requirements-dev.txt
   ruff.toml
+  pytest.ini
+  alembic.ini
+  .github/workflows/ci.yml
+  app/
+    main.py                 startup and /api/health
+    config.py               environment settings
+    db.py                   engine, transactions, set_config, startup role check
+    passwords.py            bcrypt
+    rate_limit.py           in-process login limit
+    identity.py             the caller loaded from the database
+    retrieval.py            authorized chunk search and the model call guard
+    embeddings.py           MiniLM and fake_embed
+    auth/                   login, logout, session, CSRF
+    users/                  admin user management
+    documents/              upload, extract, chunk, embed, download, delete
+    chat/                   question, history, citations
+    defenses/               sanitizer, wrapper, output filter
+    redteam/                dataset, mock_gullible, harness helpers, read-only HTTP
+    audit/                  GET /api/overview and GET /api/audit
+    llm/                    mock_safe and Ollama. Not mock_gullible
+    seed.py                 Harborline demo rows for scripts/seed.py
+  scripts/
+    seed.py
+    demo_walkthrough.sh
+    ci_prepare_database.py
+    ci_write_env.py
+    ci_confirm_test_database.py
+  tests/                    pytest against securerag_test
+  frontend/                 React, TypeScript, Vite
+  data/sample_documents/    fictional pdf, docx, txt, and md
+  data/questions.jsonl      retrieval evaluation questions
+  data/redteam/cases.jsonl  18 synthetic cases, marker PWNED-7731
+  experiments/
+    retrieval_eval.py
+    run_redteam.py
+  reports/redteam/          JSON and Markdown campaign reports
+  storage/uploads/          runtime only, gitignored
   db/init/01-app-role.sh
+  db/migrations/            Alembic
   docs/
     PROJECT_SPEC.md
     ARCHITECTURE.md
@@ -157,54 +194,24 @@ secureRAG/
     DEPENDENCIES.md
     GLOSSARY.md
     PHASE0_REVIEW.md
-```
-
-Created when the phase that fills them starts. Empty packages are not added now, so the repo does not look like features exist.
-
-```text
-app/                      Phase 1. FastAPI package
-  main.py                 app startup, routes, security checks
-  config.py               reads environment variables
-  db.py                   engine, transactions, set_config
-  auth/                   login, logout, session, CSRF, passwords
-  users/                  admin user management
-  documents/              Phase 2. upload, extract, chunk, embed
-  chat/                   Phase 3. retrieval and answer
-  defenses/               Phase 4. sanitizer, wrapper, output filter
-  redteam/                Phase 4. campaigns and ASR
-  audit/                  Phase 3. audit log and overview
-  llm/                    mock_safe, mock_gullible, ollama
-  seed.py                 Phase 1. Harborline data used by scripts/seed.py
-scripts/seed.py           Phase 1. documented seed command
-tests/                    one test module per feature, separate test database
-frontend/                 Phase 5. React + Vite
-data/seed_docs/           Phase 1. fictional pdf/docx/txt/md
-data/questions.jsonl      Phase 4. retrieval evaluation set
-experiments/              Phase 4. scripts that produce every published number
-storage/uploads/          runtime only, gitignored, random file names
-db/migrations/            Phase 1. Alembic
+    SETUP.md
+    SECURITY_VERIFICATION.md
 ```
 
 ## Two database logins
 
-Docker's Postgres image makes its bootstrap account a superuser. A superuser skips row level security entirely. That account is named `securerag_admin` here, and it is used only by migrations and the demo seed.
+`securerag_admin` is the Docker bootstrap superuser. Migrations and `make seed` use `DATABASE_ADMIN_URL`. A superuser skips row level security.
 
-The running app connects as `securerag_app`. That role is not a superuser, cannot bypass row level security, and does not own the tables. On startup the API will check those three facts and refuse to boot if the runtime login is too powerful. That check arrives in Phase 1.
+The API uses `DATABASE_URL` as `securerag_app`. That role is not a superuser, does not have `BYPASSRLS`, and does not own the tables. `assert_safe_runtime_role` in `app/db.py` checks those facts at startup and exits if the runtime login can skip row level security.
 
-Passwords come from `.env`. `.env` is gitignored.
+Passwords come from `.env`. `.env` is gitignored. A process environment variable overrides the file.
 
-## Native Postgres, if you skip Docker
+## Native Postgres
 
-Docker Compose is the setup this project supports. A local Postgres works too if it is the same major version and the same extension:
+Docker Compose is the setup this repository documents first. A local Postgres 17 with pgvector works when the roles match `db/init/01-app-role.sh`. The steps are in `docs/SETUP.md`: create `securerag_admin` and `securerag_app`, create `securerag`, `securerag_test`, and optionally `securerag_eval`, then run `make migrate` and `make seed`.
 
-1. Install PostgreSQL 17 and pgvector 1.0.0, using the install notes from the PostgreSQL and pgvector projects.
-2. Create a database named `securerag` and a superuser you will use only for migrations.
-3. Run the same role and test-database statements as `db/init/01-app-role.sh`.
-4. Point `DATABASE_ADMIN_URL` and `DATABASE_URL` in `.env` at that server.
-5. Use the same `make migrate` and `make seed` targets once they exist in Phase 1.
+The application cares that the runtime role is `securerag_app`.
 
-The application code does not care which of the two setups created the databases. It cares that the runtime role is `securerag_app`.
+## Out of scope
 
-## What is intentionally out of scope
-
-A second vector database, Redis, LangChain, paid model APIs, user-facing signup, and multi-server deployment. Login throttling is per process, in memory. Files are stored on the local disk, not encrypted by the app. Those limits are written down in `docs/THREAT_MODEL.md` so they stay visible.
+A second vector database, Redis, LangChain, paid model APIs, public signup, and a multi-server deployment. Login throttling is per process, in memory. The app does not encrypt files at rest. Those limits are also in `docs/THREAT_MODEL.md`.

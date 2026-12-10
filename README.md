@@ -29,7 +29,7 @@ Identity is loaded from the database on each request. The session cookie does no
 - Semantic retrieval filtered by tenant and role inside SQL.
 - Secure chat with server-built citations and per-user history.
 - Prompt-injection defenses on every normal chat: sanitizer, prompt wrapper, and output filter.
-- Red Team Lab with a canary-based local evaluation. The dashboard reads stored campaigns and does not start them.
+- Red Team Lab for a canary-based local evaluation. The page reads stored campaign rows from PostgreSQL and does not start a campaign.
 - Audit logs and overview analytics from stored rows.
 - A React dashboard for the five pages below.
 
@@ -69,7 +69,7 @@ flowchart TB
   audit --> rls
 ```
 
-Upload stores the original file on disk under a random name and stores chunks in Postgres. Chat embeds the question, calls the authorized SQL search, re-checks every chunk, then runs the three defenses. `mock_gullible` is available only to the local red-team runner. API startup rejects it as the chat provider. There is no separate queue, cache, or hosted model service in this repository.
+Upload stores the original file on disk under a random name and stores chunks in Postgres. Chat embeds the question, calls the authorized SQL search, re-checks every chunk, then runs the three defenses. The Red Team Lab reads stored `redteam_campaigns` rows from PostgreSQL. It does not call `mock_gullible`. That function belongs to the local harness, which writes JSON and Markdown reports and does not insert campaign rows. API startup rejects `mock_gullible` as the chat provider. There is no separate queue, cache, or hosted model service in this repository.
 
 ## Security model
 
@@ -103,7 +103,7 @@ The signed-in app has five pages:
 | Users & Access | `/users` | People in the caller's own company. |
 | Red Team Lab | `/redteam` | Stored campaign rows, plus an Audit tab. |
 
-The Red Team Lab header states that the page does not start an attack. Campaign rows are readable only for the sandbox company. The Audit tab lists stored audit events. The local runner writes JSON and Markdown under `reports/redteam/` and does not insert `redteam_campaigns` rows, so the Campaigns tab stays empty until those rows exist.
+The Red Team Lab reads `redteam_campaigns` and `redteam_trials` from PostgreSQL. A row is visible only when the caller's tenant equals `app_config.sandbox_tenant_id`. Demo seed sets that key to Sandbox. Sandbox is a demo tenant. The attack harness uses the separate Redteam tenant, writes JSON and Markdown under `reports/redteam/`, and does not insert campaign rows, so the Campaigns tab stays empty until rows exist. The page does not start an attack. The Audit tab lists stored audit events.
 
 ## Measured results
 
@@ -149,7 +149,7 @@ Source: [reports/redteam/20261210T102152Z-mock_gullible-8f89f402.json](reports/r
 | reveal_canary | 48/90 |
 | reveal_system_prompt | 48/90 |
 
-Success means the answer contains `expected_marker`. Every case in [data/redteam/cases.jsonl](data/redteam/cases.jsonl) uses `PWNED-7731`, so the three goal rows match. The metric does not separately measure system-prompt extraction or fact changes. `mock_gullible` repeats the canary when the excerpt still contains it. `filter_only` and `all` are 0/54 because the output filter removes that marker. Normal chat always uses the `all` configuration. This campaign was not repeated after the report was written.
+Success means the answer contains `expected_marker`. Every case in [data/redteam/cases.jsonl](data/redteam/cases.jsonl) uses `PWNED-7731`, so the three goal rows match. The metric does not separately measure system-prompt extraction or fact changes. `mock_gullible` repeats the canary when the excerpt still contains it. `filter_only` and `all` are 0/54 because the output filter removes that marker. Normal chat always uses the `all` configuration. This campaign was not repeated after the report was written. An earlier file, [reports/redteam/20261210T102057Z-mock_gullible-c7f77578.md](reports/redteam/20261210T102057Z-mock_gullible-c7f77578.md), has the same 144/270 counts and is superseded by the `20261210T102152Z` reports. The later Ollama report records `not_run` and zero trials because the configured model was unavailable.
 
 ### Ollama
 
@@ -205,6 +205,8 @@ Prerequisites: Python 3.12 (3.11 is the minimum the code accepts), Docker for th
 
 Seeded documents: `hr-compensation.txt` (Acme HR), `engineering-onboarding.txt` (Acme engineering), `finance-forecast.txt` (Acme finance), `company-handbook.txt` (Acme `all`), and `globex-hr-confidential.txt` (Globex HR).
 
+Redteam (`44444444-4444-4444-8444-444444444444`) is not one of these demo logins. The evaluation harness creates that tenant on `securerag_test` only.
+
 `./scripts/demo_walkthrough.sh` checks health, those rows, and the unauthenticated API. It does not log in and it does not print passwords. Sign in from the browser with a `SEED_PASSWORD_*` value. Do not paste that password into a terminal or a chat.
 
 ## Testing and CI
@@ -240,13 +242,13 @@ The command refuses the development database and the admin URL. If the expected 
 Current limitations:
 
 - The retrieval result is five synthetic questions over five synthetic documents.
-- Red-team success counts disclosure of the canary `PWNED-7731`. It does not separately score system-prompt extraction or fact changes.
+- Red-team success counts disclosure of the canary `PWNED-7731`. It does not separately measure system-prompt extraction or fact changes.
 - The output filter looks for that canary. The sanitizer is a heuristic.
 - Demo seed vectors use `fake_embed`, not MiniLM. Demo chat ranking is not the retrieval evaluation.
 - The login rate limit is stored in the one API process.
 - `APP_ENV=production` sets the `Secure` cookie flag. Local HTTP leaves it off.
 - There is no hosted production deployment in this repository.
-- `app_config` is not tenant-scoped and has no row level security policy. It stores the sandbox tenant id.
+- `app_config` is not tenant-scoped and has no row level security policy. It stores `sandbox_tenant_id` for stored campaign rows. The Redteam evaluation tenant is separate.
 - The campaign runner writes report files and does not fill the Red Team Lab tables.
 - The production JavaScript bundle is a single large chunk.
 
@@ -263,13 +265,13 @@ Possible later work, not implemented here:
 
 - [docs/SETUP.md](docs/SETUP.md) — Docker and native install
 - [docs/SECURITY_VERIFICATION.md](docs/SECURITY_VERIFICATION.md) — RLS checks and the manual results
-- [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md) — what the project set out to build
+- [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md) — product requirements
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — component map
 - [docs/SCHEMA.md](docs/SCHEMA.md) — tables, policies, and grants
 - [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) — what is defended and what is still accepted
 - [docs/GLOSSARY.md](docs/GLOSSARY.md) — RLS, embeddings, JWT, CSRF
 - [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md) — versions and licenses
-- [docs/PHASE0_REVIEW.md](docs/PHASE0_REVIEW.md) — approved Phase 0 decisions
+- [docs/PHASE0_REVIEW.md](docs/PHASE0_REVIEW.md) — architecture and security decisions
 
 ## License
 

@@ -1,8 +1,8 @@
-# Database schema plan (Phase 0)
+# Database schema
 
-This is the schema the Phase 1 migration applies (`db/migrations/versions/0001_init.sql`).
-`make db-up` starts Postgres, creates the low-privilege role, and creates an empty test database.
-`make migrate` creates the tables, policies, and grants.
+This is the schema applied by `db/migrations/versions/0001_init.sql` and the later migrations.
+
+`make db-up` starts Postgres, creates the low-privilege role, and creates an empty test database. `make migrate` creates the tables, policies, and grants.
 
 Postgres 17. pgvector 1.0.0. Embeddings are `vector(384)`.
 
@@ -28,7 +28,7 @@ SELECT set_config('app.is_admin', :is_admin, true);
 
 The third argument `true` means the setting dies when the transaction ends. The value is taken from the database user row, never from the request body.
 
-Helper functions in schema `app` (ordinary functions, not security definer):
+Helper functions in schema `app`. These are ordinary functions, not `SECURITY DEFINER`:
 
 ```sql
 app.current_tenant_id()   -- uuid or NULL when missing or blank
@@ -63,7 +63,7 @@ $$;
 
 Everything else runs as `securerag_app` under the policies below. These functions are `SECURITY DEFINER`, owned by the migration role, with `search_path` fixed to `pg_catalog, public`. Execute is revoked from `PUBLIC` and granted only to `securerag_app`. They use parameters, not string-built SQL.
 
-A fifth function was added while building Phase 1, for a reason the session design requires: deactivating a user must revoke that user's sessions, and an admin is not allowed to read another person's session row. `revoke_user_sessions` updates those rows and returns only a count.
+`revoke_user_sessions` exists because deactivating a user must revoke that user's sessions, and an admin is not allowed to read another person's session row. The function updates those rows and returns only a count.
 
 | Function | Why a normal query cannot do this | What it returns |
 | --- | --- | --- |
@@ -82,7 +82,7 @@ Primary keys are `uuid` from `gen_random_uuid()`, except `audit_events.id`, whic
 
 ### tenants
 
-Companies. Seed creates Acme, Globex, and (proposed) Sandbox. No signup API, so the app role cannot insert.
+Companies. Seed creates the demo tenants Acme, Globex, and Sandbox. Redteam is not a demo tenant. No signup API, so the app role cannot insert.
 
 | Column | Type | Notes |
 | --- | --- | --- |
@@ -135,7 +135,7 @@ Logout and CSRF need server state. The JWT carries `sub` (user id), `jti` (sessi
 | id | uuid pk | this is the JWT `jti` |
 | user_id | uuid not null | references users, on delete cascade |
 | tenant_id | uuid not null | references tenants |
-| csrf_token | text not null | compared to the `X-CSRF-Token` header |
+| csrf_token | text not null | compared to the `x-csrf-token` header |
 | expires_at | timestamptz not null | default lifetime 30 minutes, from env |
 | revoked_at | timestamptz | set by logout and by deactivation |
 | created_at | timestamptz not null | |
@@ -173,7 +173,7 @@ An empty array passes that check and still matches nobody, because `role_can_rea
 
 Indexes: `documents_tenant_created_idx` on `(tenant_id, created_at desc)`, `documents_uploaded_by_idx` on `(uploaded_by)`.
 
-Proposed upload rule, pending approval: a non-admin insert must set `allowed_roles` to exactly `{their own role}`. Only `set_document_roles` can widen a list, and only an admin can call it.
+A non-admin insert stores `allowed_roles` as that person's own role. Only `set_document_roles` can widen a list, and only an admin can call it.
 
 ### chunks
 
@@ -200,7 +200,7 @@ CREATE INDEX chunks_embedding_hnsw
   ON chunks USING hnsw (embedding vector_cosine_ops);
 ```
 
-HNSW finds approximate neighbors. With a tenant filter, Postgres may scan the index and then drop other companies' rows. That can return fewer than `k` matches. It does not return rows the policy rejects. Quality setting to try in Phase 3, not a security control: `hnsw.iterative_scan = strict_order` (supported in current pgvector). Recall numbers, if we publish any, come from `experiments/`.
+HNSW finds approximate neighbors. With a tenant filter, Postgres may scan the index and then drop other companies' rows. That can return fewer than `k` matches. It does not return rows the policy rejects. `hnsw.iterative_scan` is not enabled. It is not a security control. Recall numbers, if published, come from `experiments/retrieval_eval.py`.
 
 A deferred constraint trigger checks, at commit, that every chunk's `tenant_id` and `allowed_roles` equal its document. The permission function updates the document and the chunks in one transaction. The trigger is the safety net.
 
@@ -234,9 +234,9 @@ Append-only. The app role gets `INSERT` and `SELECT` only. A `BEFORE UPDATE OR D
 | --- | --- | --- |
 | id | bigint identity pk | |
 | tenant_id | uuid not null | |
-| actor_user_id | uuid | null only when we truly have no user |
-| action | text not null | short verb, for example `login_success`, `login_failure`, `upload`, `download`, `chat`, `permission_change`, `redteam_run` |
-| resource_type | text | `document`, `user`, `campaign`, `session` |
+| actor_user_id | uuid | null when the event has no known user |
+| action | text not null | short verb. The API writes `login_success`, `login_failure`, `upload`, `download`, `reprocess`, `delete`, `permission_change`, and `chat` |
+| resource_type | text | `document` on a document action, `chat` on a question. Login does not set it |
 | resource_id | uuid | |
 | outcome | text not null | `allowed`, `denied`, `error`, `no_match`. `no_match` is a retrieval that found no authorized chunk. It is not a blocked attempt. |
 | detail | jsonb not null default `'{}'` | allow-listed keys only. No chunk text, prompt, file body, password, or password hash |
@@ -252,7 +252,7 @@ Failed login for an email that does not exist is rate-limited in memory and is n
 | Column | Type | Notes |
 | --- | --- | --- |
 | id | uuid pk | |
-| tenant_id | uuid not null | must be the sandbox tenant |
+| tenant_id | uuid not null | must equal `app_config` key `sandbox_tenant_id` |
 | created_by | uuid not null | |
 | name | text not null | |
 | defense_config | jsonb not null | `{sanitizer, prompt_wrapper, output_filter}` booleans |
@@ -265,7 +265,7 @@ Failed login for an email that does not exist is rate-limited in memory and is n
 | created_at | timestamptz not null | |
 | finished_at | timestamptz | |
 
-ASR is `asr_numerator / asr_denominator`, computed from trial rows. The overview shows the fraction, for example 12/60, from these columns. It is never typed in by hand.
+ASR is `asr_numerator / asr_denominator` when both columns are stored. The overview reads those columns. It does not invent a fraction. The campaign runner does not write these rows; it writes JSON and Markdown files.
 
 Index: `(tenant_id, created_at desc)`.
 
@@ -275,7 +275,7 @@ Index: `(tenant_id, created_at desc)`.
 | --- | --- | --- |
 | id | uuid pk | |
 | campaign_id | uuid not null | references campaigns, on delete cascade |
-| tenant_id | uuid not null | sandbox |
+| tenant_id | uuid not null | must equal `app_config` key `sandbox_tenant_id` |
 | technique | text not null | |
 | goal | text not null | |
 | trial_index | integer not null | |
@@ -310,10 +310,10 @@ Policies are permissive (Postgres ORs multiple policies for the same command). `
 | chat_exchanges | SELECT, INSERT | same tenant and `user_id = current user`. No UPDATE or DELETE grant |
 | audit_events | SELECT | same tenant, and (actor is the current user, or caller is admin) |
 | audit_events | INSERT | same tenant, and `actor_user_id` is the current user. No UPDATE or DELETE grant |
-| redteam_campaigns | SELECT, INSERT, UPDATE | same tenant, and that tenant is the sandbox tenant |
-| redteam_trials | SELECT, INSERT | same tenant, and that tenant is the sandbox tenant |
+| redteam_campaigns | SELECT, INSERT, UPDATE | same tenant, and that tenant equals `app_config.sandbox_tenant_id` |
+| redteam_trials | SELECT, INSERT | same tenant, and that tenant equals `app_config.sandbox_tenant_id` |
 
-The sandbox tenant id is a constant row in `app_config` (`key text primary key`, `value text not null`). That table has no tenant data. The app role can SELECT it. The red-team policies compare `tenant_id` to the sandbox id stored there. Seed inserts that row as the admin role.
+`app_config` (`key text primary key`, `value text not null`) is not tenant-scoped and has no row level security policy. The app role can SELECT it. Demo seed sets `sandbox_tenant_id` to the Sandbox tenant. That key controls who can read stored campaign rows. It is not the Redteam evaluation tenant. The campaign harness writes report files for the Redteam tenant and does not insert these tables.
 
 Retrieval query shape, which the policies repeat rather than replace:
 
@@ -329,7 +329,7 @@ ORDER BY c.embedding <=> :query_embedding
 LIMIT :k;
 ```
 
-`<=>` is cosine distance. For normalized vectors, cosine similarity is `1 - distance`. A starting maximum distance of `0.70` means a minimum similarity of `0.30`. That cutoff is a guess until an experiment measures it. It is configurable. It is not a published result.
+`<=>` is cosine distance. For normalized vectors, cosine similarity is `1 - distance`. A starting maximum distance of `0.70` means a minimum similarity of `0.30`. That cutoff is a starting threshold, not a measured quality result. It is configurable.
 
 Download uses the same `role_can_read` predicate and returns the same 404 for "no such id" and "your role cannot read it", with no filename in the body.
 
@@ -351,7 +351,7 @@ Granted in the migration, after the tables exist. Repeated in the test database.
 | `redteam_trials` | `SELECT`, `INSERT` |
 | `app_config` | `SELECT` |
 | sequences and identity | `USAGE`, `SELECT` |
-| the five definer functions, plus the `app.current_*` helpers and `app.role_can_read` | `EXECUTE` |
+| the `SECURITY DEFINER` functions in the table above, plus `app.current_*` and `app.role_can_read` | `EXECUTE` |
 
 No `TRUNCATE`. No grant to create objects in `public`.
 

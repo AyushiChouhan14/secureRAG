@@ -1,8 +1,8 @@
 # Security verification
 
-These checks show how the database enforces tenant and role isolation. They use the schema in `db/migrations/versions/0001_init.sql`.
+These checks show how the database enforces tenant and role isolation. They use the schema in `db/migrations/versions/0001_init.sql` and the later migrations.
 
-Automated tests cover the same rules in `tests/test_rls.py` and `tests/test_grants.py`. The last section of this file records the manual SQL that was actually run, and the result of each statement. A check is not marked passed here unless that run produced the result.
+Automated tests cover the same rules in `tests/test_rls.py` and `tests/test_grants.py`. The last section of this file records the manual SQL that was actually run, and the result of each statement. A check is marked passed here only when that run produced the result.
 
 ## Which login to use
 
@@ -31,10 +31,13 @@ Open a second terminal for the app login: `psql "$app_url"`.
 
 Every example that writes uses `BEGIN` and `ROLLBACK`. The read-only context check commits two transactions that only call `set_config` and `SELECT`. `set_config(..., true)` is local to the transaction.
 
-Tenant ids from `app/seed.py`:
+Demo tenant ids from `app/seed.py`:
 
 - Acme: `11111111-1111-4111-8111-111111111111`
 - Globex: `22222222-2222-4222-8222-222222222222`
+- Sandbox: `33333333-3333-4333-8333-333333333333`
+
+Redteam (`44444444-4444-4444-8444-444444444444`) is not created by demo seed. The evaluation harness creates it on `securerag_test` only. The checks below use Acme and Globex.
 
 ## 1. RLS is enabled on tenant-scoped tables
 
@@ -53,7 +56,7 @@ WHERE n.nspname = 'public'
 ORDER BY c.relname;
 ```
 
-`app_config` and `alembic_version` are not in that list. `app_config` stores the sandbox tenant id and has no row level security policy. `alembic_version` is Alembic's bookkeeping table.
+`app_config` and `alembic_version` are not in that list. `app_config` stores the key `sandbox_tenant_id`. Demo seed sets that key to the Sandbox demo tenant. The key limits who can read stored campaign rows. It is not the Redteam evaluation tenant. `app_config` has no row level security policy. `alembic_version` is Alembic's bookkeeping table.
 
 ## 2. FORCE ROW LEVEL SECURITY
 

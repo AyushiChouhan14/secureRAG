@@ -1,101 +1,70 @@
-# Phase 0 review — approved
+# Architecture and Security Decisions
 
-Ayushi approved every item on 10 December 2026. These decisions are part of the spec.
+These are the decisions the current code follows.
 
-The spec file on disk was empty when this phase started. The text in the editor had not been saved. I wrote that text to `docs/PROJECT_SPEC.md` and the matching cursor rule to `.cursor/rules/securerag.mdc` unchanged. The proposals below are not edits to the spec. They are the changes I think we should make before Phase 1.
+## Tenants
 
-## Please decide
+Acme, Globex, and Sandbox are demo tenants. Sandbox is Sam's company. Sandbox is not the Redteam tenant.
 
-Reply with "approved" or with the item numbers you want handled differently.
+Redteam is a separate tenant for adversarial evaluation. Its id is `44444444-4444-4444-8444-444444444444`. Attack documents and `mock_gullible` run there. The harness retrieves only inside that tenant and stops if a returned chunk belongs to another tenant. Acme and Globex documents do not contain the canary `PWNED-7731`.
 
-### 1. Sandbox tenant for the red team
+Stored `redteam_campaigns` rows, when any exist, are visible only when the caller's tenant equals `app_config.sandbox_tenant_id`. Demo seed sets that key to the Sandbox tenant. The harness does not insert those rows. It writes JSON and Markdown under `reports/redteam/`. The dashboard reads any stored rows from PostgreSQL and does not start a campaign.
 
-Add a third tenant, Sandbox, with one user from `.env` (name proposed: Sam). Campaigns, canaries, and `mock_gullible` run only there. Acme and Globex users get an empty campaign list. The runner refuses to start a campaign for any other tenant.
+## Chat defenses stay on
 
-The spec says the lab "only attacks the local app and its isolated test tenant" and also says the demo has two tenants. The third tenant is how that sentence becomes enforceable.
+Secure chat always runs the sanitizer, the prompt wrapper, and the output filter. The red-team harness is the only place that runs the five defense configurations. A client request cannot turn the three defenses off.
 
-### 2. Canaries live only in Sandbox documents
+The output filter blocks answers that contain `PWNED-7731`. It does not separately detect system-prompt text or a policy refusal.
 
-Acme and Globex documents do not contain `PWNED-7731` or any other canary. If a normal handbook contains the canary, two bad things happen: a legitimate answer that quotes the handbook trips the output filter, and a "successful" attack is just the model quoting text the user was allowed to read.
+## `mock_gullible` is not an API provider
 
-### 3. Production chat cannot turn defenses off
+`LLM_PROVIDER` may be `mock_safe` or `ollama`. If it is `mock_gullible`, the API refuses to start. The gullible function lives in `app/redteam/mock_gullible.py` and is called by the harness for the Redteam tenant.
 
-`defense_config` toggles exist on red-team campaigns. Secure chat always runs the sanitizer, the prompt wrapper, and the output filter. A user, or a crafted request, cannot disable them on Acme data.
+## Uploads and admin metadata
 
-### 4. `mock_gullible` is not a global environment switch
+A non-admin upload is stored as that person's own role, even when the form asks for a wider list. Only an admin can call `set_document_roles`. Widening a list does not let that admin read the text unless their job role matches.
 
-`LLM_PROVIDER` may be `mock_safe` (default) or `ollama`. The gullible model is a function the red-team runner calls, and only after the sandbox check. If the environment variable is set to `mock_gullible`, the API refuses to start. That keeps a demo setting from silently weakening real tenants.
+`list_document_acl()` returns id, filename, status, and the role list for the admin's tenant. It does not return document text. An admin can see a sensitive filename. That is the tradeoff that lets a bad access list be repaired.
 
-### 5. Non-admins cannot widen `allowed_roles`
+## Sessions
 
-An upload by Rahul is stored as `{engineering}` even if the form asks for `{all}` or `{hr}`. Only an admin can call `set_document_roles`. The admin still cannot read the chunk text unless their own job role matches. This closes the path where someone poisons another role's search by uploading into it.
+The JWT contains the user id, the session id, and the expiry. It does not contain the role or the tenant. Logout sets `revoked_at`. Deactivating a user revokes that user's sessions through `revoke_user_sessions`. The CSRF token is stored on the session row. The cookie is `httpOnly` and `SameSite=Lax`.
 
-### 6. Admins can see filenames of documents they cannot open
+## Login before a tenant is known
 
-`list_document_acl()` returns id, filename, status, and the role list for the admin's tenant. It does not return text. I recommend this so a bad access list can be repaired. The cost: a sensitive filename is visible to the admin. If you would rather hide filenames too, say so. The stuck-document problem then needs a different answer.
+`app.lookup_login(email)` is `SECURITY DEFINER`, so a missing tenant setting does not hide every user. The API also calls `list_document_acl`, `set_document_roles`, `overview_stats`, `revoke_user_sessions`, and `delete_document`, which are `SECURITY DEFINER` as well. `docs/SCHEMA.md` lists these functions. The API still connects as `securerag_app`. Startup exits if that login is a superuser, has `BYPASSRLS`, or owns `chunks`.
 
-### 7. Sessions, not a role-carrying token
+## One email, one account
 
-The spec requires PyJWT and a database lookup of identity. I want both, plus a `sessions` row. The token contains user id, session id, and expiry. Logout sets `revoked_at`. Deactivation revokes sessions. CSRF token is stored on the session. A token that only lives in the cookie cannot be killed on logout.
+`lower(email)` is unique across the database. Login is a single email field.
 
-### 8. Login is the one query that runs before a tenant is known
+## Citations
 
-`app.lookup_login(email)` is a tightly scoped database function so RLS does not make login impossible. It is in `docs/SCHEMA.md` with three other exceptions. I want your explicit ok on those four functions, because they are the only planned holes in RLS.
+The citation list is built from the validated chunk rows. The model text is not parsed for filenames.
 
-### 9. One email, one account
+## Similarity cutoff
 
-`lower(email)` is unique across the whole database. Two companies cannot both have `aisha@harborline.test`. Login stays a single email field. The spec does not say this. I am choosing it so login is unambiguous.
+`RAG_MIN_COSINE` defaults to `0.30`. A chunk below that value is not sent to the model. If nothing remains, the API returns "I don't have enough information" and does not call the model. `0.30` is a starting threshold, not a measured quality result.
 
-### 10. Citations are built by the server
+## Offline after one download
 
-The spec already says citations come from real chunks. I want it implemented as: the response's citation list is produced from the validated chunk rows, and the model text is never parsed for filenames. A model that writes `[finance/forecast.pdf]` does not create a citation.
+Tests do not use the network. The first MiniLM run downloads `all-MiniLM-L6-v2`. After that, embedding works offline. The weights stay in the local cache, which git ignores. Demo seed uses `fake_embed` and does not download the model.
 
-### 11. Similarity cutoff is a labeled guess
+## Chat text stays with the asker
 
-Default minimum cosine similarity `0.30` (`RAG_MIN_COSINE`), changeable in `.env`. Below that, the chunk is not sent to the model. If nothing remains, the fixed "I don't have enough information" response is returned and the model is not called. `0.30` is a starting guess, not a measured result. Phase 4 can replace it with a value computed by `experiments/`.
+Admins do not read other people's questions and answers. `overview_stats()` returns counts and average latency. The audit list shows actions and outcomes. Audit rows do not store document text.
 
-### 12. Offline, after one download
+## Driver and frontend pins
 
-Tests never use the network. The first real embedding run downloads `all-MiniLM-L6-v2` once. After that, the app works offline. The spec says "works fully offline". This is the practical reading I will build. The model file is gitignored.
+The Postgres driver is psycopg, LGPL-3.0-only. The other direct Python dependencies use permissive licenses. React Router is 7.18.7. TypeScript checking uses the 7.0.2 compiler from `@typescript/native`. The package named `typescript` is the TypeScript 6 API that ESLint loads. See `docs/DEPENDENCIES.md`.
 
-### 13. Chat text stays private to the asker
+## Other rules in the code
 
-Admins do not get other people's questions and answers, because those answers quote documents the admin might be forbidden to read. The overview shows counts and average latency through `overview_stats()`. The audit list shows actions and outcomes, not chunk bodies.
-
-### 14. psycopg stays, with LGPL called out
-
-The driver is LGPL-3.0-only. Every other direct dependency is permissive (MIT, BSD-3-Clause, Apache-2.0, ISC, or the PostgreSQL License). I recommend keeping psycopg. This item is here so the license is a choice you made.
-
-### 15. React Router 7.18.7, not 8.5.3
-
-Version 8 is the npm `latest` tag and it supports our React version. I pinned the still-published version-7 line for the first frontend. Say if you want 8.
-
-## Smaller rules I will follow unless you object
-
-These do not change the spec's intent. They are listed so they are not silent.
-
-- Generic 404 for missing and forbidden document ids. No filename in the error. Test 9 already requires this.
-- Do not trust `X-Forwarded-For`. One Uvicorn worker, because the rate limiter is in memory.
-- Reject passwords longer than 72 bytes so bcrypt cannot silently ignore the tail.
-- Minimum password length 10. Demo passwords still come from `.env`. Seed refuses to run if a seed password is blank or still the example placeholder.
-- Users cannot change their own role. Already in the spec. Implemented as a single SQL statement so the last admin cannot be removed by two parallel requests.
-- Extracted text is stored in `chunks` only. The file on disk is `storage/uploads/{document_id}`, mode `0600`.
-- Health returns a status and does not return secrets or stack traces.
-- Same-site cookies: the Vite dev server proxies `/api`. CORS stays off.
-- Direct client IP is stored on the session. Rate-limit counters reset when the process restarts. That limitation is documented in the threat model.
-- HNSW index on `chunks.embedding`. Approximate search can miss a legal chunk. It is not a path around RLS.
-- TypeScript 7.0.2, because that is current `latest`. If the Vite plugin fights it in Phase 5, I will stop and tell you before downgrading.
-
-## Risks if we build the spec exactly as written
-
-- Canaries inside Acme or Globex documents make the output filter and the red-team score disagree with each other (items 1 and 2).
-- A global `mock_gullible` setting makes every tenant's chat follow instructions found in documents (item 4).
-- Any authenticated uploader who can set `allowed_roles` can aim a poisoned file at another role (item 5).
-- A pure stateless JWT cannot be revoked on logout, so test coverage of "deactivated users lose access" depends entirely on the next request hitting the database. That part is already required and good. Logout of a stolen cookie would still wait for expiry (item 7).
-- Login plus RLS is easy to "fix" by pointing the app at the superuser. I would treat that as a failed Phase 1 even if the tests pass under the superuser (item 8 and the boot check in the threat model).
-
-## What Phase 1 will be, after you approve
-
-Database migration for this schema, the app role grants, seed of Harborline users from `.env`, login, logout, `/me`, and the security tests that can exist before documents have an upload pipeline: tenant isolation, role isolation, empty roles, missing RLS context, ignored client role fields, no password hash in API responses, append-only audit grants, last-admin rule, and the boot check that refuses a superuser runtime login.
-
-Document upload, chat, defenses, red team, and the React UI stay in later phases.
+- A missing document and a forbidden document both return 404, with no filename.
+- The API does not trust `X-Forwarded-For`. It uses the direct client address.
+- Passwords must be at least 10 characters and at most 72 bytes. `make seed` rejects a blank value and a `change_me` placeholder.
+- A user cannot change their own role. The last-admin check is one SQL statement.
+- Extracted text is stored in `chunks`. The file on disk is `storage/uploads/{document_id}`, mode `0600`.
+- `GET /api/health` returns a status and no stack trace.
+- Vite proxies `/api`, so development does not enable CORS.
+- The HNSW index on `chunks.embedding` can miss a legal neighbor. It is not a bypass of row level security. `hnsw.iterative_scan` is not turned on.

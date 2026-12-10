@@ -234,8 +234,9 @@ def _insert_documents(connection: Connection, tenant_ids: dict[str, str]) -> Non
                 "allowed_roles": list(document.allowed_roles),
             },
         ).one()
-        # One chunk copies the document's tenant and role list. The vector is
-        # the offline stand-in, not the MiniLM model. Phase 2 replaces it.
+        # One chunk copies the document's tenant and role list. Demo seed data
+        # uses fake_embed so setup does not download MiniLM. Document uploads
+        # and the retrieval evaluation embed with MiniLM.
         connection.execute(
             text(
                 """

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs once, inside the database container, the first time the volume is created.
 # Creates the low-privilege app login and an empty test database.
-# Tables, grants, and row level security arrive with the Phase 1 migration.
+# Alembic migrations create the tables, grants, and row level security policies.
 set -eu
 
 if [ -z "${APP_DB_PASSWORD:-}" ]; then

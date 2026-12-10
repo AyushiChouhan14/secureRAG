@@ -134,7 +134,7 @@ def answer_question(
     """Return an answer, or the fixed refusal when nothing authorized was found.
 
     `complete` is the model call. It is not invoked when the chunk list is empty
-    or when the Python re-check fails. The HTTP chat route will use this in Phase 3.
+    or when the Python re-check fails.
     """
     chunks = fetch_authorized_chunks(
         session,
