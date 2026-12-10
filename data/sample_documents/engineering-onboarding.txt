@@ -1,0 +1,3 @@
+Acme engineering onboarding.
+New hires receive a laptop, join the build channel, and read the service map.
+This sample is fictional.
