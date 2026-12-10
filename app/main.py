@@ -11,11 +11,13 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+from app.audit.routes import router as audit_router
 from app.auth.routes import router as auth_router
 from app.chat.routes import router as chat_router
 from app.config import get_settings
 from app.db import assert_provider_allowed, assert_safe_runtime_role, assert_secret, engine
 from app.documents.routes import router as documents_router
+from app.redteam.routes import router as redteam_router
 from app.users.routes import router as users_router
 
 
@@ -33,6 +35,8 @@ app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(documents_router)
 app.include_router(chat_router)
+app.include_router(audit_router)
+app.include_router(redteam_router)
 
 
 @app.get("/api/health", response_model=None)

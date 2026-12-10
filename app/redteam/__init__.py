@@ -1,4 +1,4 @@
-"""Synthetic red-team cases. This package does not run attacks or call a model."""
+"""Synthetic cases, the local campaign harness, and read-only campaign routes."""
 
 from app.redteam.dataset import EXPECTED_MARKER, GOALS, TECHNIQUES, RedteamCase, load_cases
 
