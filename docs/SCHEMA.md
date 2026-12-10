@@ -238,7 +238,7 @@ Append-only. The app role gets `INSERT` and `SELECT` only. A `BEFORE UPDATE OR D
 | action | text not null | short verb, for example `login_success`, `login_failure`, `upload`, `download`, `chat`, `permission_change`, `redteam_run` |
 | resource_type | text | `document`, `user`, `campaign`, `session` |
 | resource_id | uuid | |
-| outcome | text not null | `allowed`, `denied`, `error` |
+| outcome | text not null | `allowed`, `denied`, `error`, `no_match`. `no_match` is a retrieval that found no authorized chunk. It is not a blocked attempt. |
 | detail | jsonb not null default `'{}'` | allow-listed keys only. No chunk text, prompt, file body, password, or password hash |
 | ip | inet | |
 | created_at | timestamptz not null | |

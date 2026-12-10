@@ -4,7 +4,7 @@ Secure knowledge. Trusted AI.
 
 A multi-tenant RAG app where a person only gets answers from documents their company and job role may read. Unauthorized document text is not sent to the language model.
 
-Phase 2 is in place: login, row level security, and document upload. Chat starts in Phase 3. Uploaded files are stored as `storage/uploads/{document id}`. Tests use the fake embedder and do not download MiniLM.
+Phase 3 is in place: document upload and secure chat. Defenses and the red-team lab start in Phase 4. Uploaded files are stored as `storage/uploads/{document id}`. Tests use the fake embedder and do not download MiniLM. `experiments/retrieval_eval.py` embeds each question with MiniLM and scores the chunks returned by authorized retrieval. Set `EVAL_DATABASE_URL` to the app role on `securerag_eval` or `securerag_test`. If those chunks are missing, it prints no score.
 
 ## Read these first
 

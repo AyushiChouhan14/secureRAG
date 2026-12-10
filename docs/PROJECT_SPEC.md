@@ -85,7 +85,7 @@ Export report as JSON/Markdown.
 Real persisted numbers only: documents, users, queries, authorized retrievals, blocked attempts,
 average latency, latest ASR, recent audit events. Clear empty states.
 ### Retrieval evaluation
-data/questions.jsonl (question, expected_doc, expected_keyword). Script computes Recall@3 and MRR.
+data/questions.jsonl (question, tenant, role, expected_doc, expected_chunk_index, expected_keyword). The script embeds with MiniLM, calls fetch_authorized_chunks, and computes Recall@3 and MRR from those chunk ids. It reads only EVAL_DATABASE_URL (securerag_eval or securerag_test, app role). If the expected chunks are missing, it prints no score.
 
 ## API (prefix /api)
 auth: POST login, POST logout, GET me

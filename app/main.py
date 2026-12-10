@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.auth.routes import router as auth_router
+from app.chat.routes import router as chat_router
 from app.config import get_settings
 from app.db import assert_provider_allowed, assert_safe_runtime_role, assert_secret, engine
 from app.documents.routes import router as documents_router
@@ -31,6 +32,7 @@ app = FastAPI(title="SecureRAG", lifespan=lifespan)
 app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(documents_router)
+app.include_router(chat_router)
 
 
 @app.get("/api/health", response_model=None)
