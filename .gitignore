@@ -1,5 +1,6 @@
-.env
-.env.*
+# Ignore every local env file, including a name that picked up trailing spaces.
+# .env.example stays in git.
+.env*
 !.env.example
 
 .venv/
